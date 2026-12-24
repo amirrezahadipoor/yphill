@@ -155,9 +155,6 @@ export class HillEngine {
   constructor(canvas: HTMLCanvasElement, cb: Callbacks, initialSpec: BikeSpec) {
     this.cb = cb;
     this.spec = initialSpec;
-    this.renderer = new THREE.WebGLRenderer({
-      canvas, antialias: true, powerPreference: "high-performance", alpha: false,
-    });
     this.isCoarse = window.matchMedia?.("(pointer: coarse)").matches ?? false;
     const nav = navigator as Navigator & { deviceMemory?: number };
     const weakDevice = this.isCoarse
@@ -166,9 +163,12 @@ export class HillEngine {
     const veryWeakDevice = this.isCoarse
       || (nav.hardwareConcurrency != null && nav.hardwareConcurrency <= 2)
       || (nav.deviceMemory != null && nav.deviceMemory <= 2);
-    this.qualityLevel = veryWeakDevice ? 2 : weakDevice ? 1 : 0;
-    const initialRatio = veryWeakDevice ? 0.8 : weakDevice ? 1 : 1.5;
-    this.usePostProcessing = this.qualityLevel < 2;
+    this.qualityLevel = veryWeakDevice ? 2 : weakDevice ? 1 : (nav.hardwareConcurrency != null && nav.hardwareConcurrency >= 8 ? 0 : 1);
+    const initialRatio = veryWeakDevice ? 0.72 : weakDevice ? 0.9 : 1.25;
+    this.usePostProcessing = false;
+    this.renderer = new THREE.WebGLRenderer({
+      canvas, antialias: this.qualityLevel === 0, powerPreference: "high-performance", alpha: false,
+    });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, this.isCoarse ? 1.25 : initialRatio));
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -242,7 +242,7 @@ export class HillEngine {
     this.composer.addPass(new RenderPass(this.scene, this.camera));
     this.gtaoPass = new GTAOPass(this.scene, this.camera);
     this.gtaoPass.output = GTAOPass.OUTPUT.Default;
-    this.gtaoPass.enabled = this.qualityLevel < 2;
+    this.gtaoPass.enabled = false;
     this.gtaoPass.blendIntensity = veryWeakDevice ? 0 : weakDevice ? 0.46 : 0.62;
     this.gtaoPass.updateGtaoMaterial({
       radius: 0.58,
@@ -1045,13 +1045,13 @@ export class HillEngine {
 
   private applyQuality(level: number) {
     const ratios = this.isCoarse
-      ? [1.0, 0.85, 0.72]
-      : [Math.min(window.devicePixelRatio || 1, 1.5), 1.15, 0.85];
+      ? [0.9, 0.78, 0.65]
+      : [Math.min(window.devicePixelRatio || 1, 1.25), 1.0, 0.78];
     const pixelRatio = Math.min(window.devicePixelRatio || 1, ratios[level]);
     this.renderer.setPixelRatio(pixelRatio);
     this.composer.setPixelRatio(pixelRatio);
-    this.usePostProcessing = level === 0;
-    this.gtaoPass.enabled = level === 0;
+    this.usePostProcessing = false;
+    this.gtaoPass.enabled = false;
     if (level >= 2 || (level >= 1 && this.isCoarse)) {
       this.world.sun.shadow.mapSize.set(1024, 1024);
       this.world.sun.shadow.map?.dispose();
@@ -1078,9 +1078,9 @@ export class HillEngine {
       this.fps = Math.round(this.fpsFrames / this.fpsTime);
       this.fpsFrames = 0;
       this.fpsTime = 0;
-      if (this.phase === "playing" && this.fps < 55) this.lowFpsStreak++;
+      if (this.phase === "playing" && this.fps < 48) this.lowFpsStreak++;
       else this.lowFpsStreak = Math.max(0, this.lowFpsStreak - 1);
-      if (this.lowFpsStreak >= 2 && this.qualityLevel < 2) {
+      if (this.lowFpsStreak >= 1 && this.qualityLevel < 2) {
         this.qualityLevel++;
         this.lowFpsStreak = 0;
         this.applyQuality(this.qualityLevel);
@@ -1101,8 +1101,8 @@ export class HillEngine {
       }
     } else if (this.phase === "playing") {
       // fixed-substep physics for stability at 70+ km/h
-      let remaining = dt;
-      const step = 1 / 120;
+      let remaining = Math.min(dt, 0.05);
+      const step = 1 / 60;
       while (remaining > 0.0001) {
         const h = Math.min(step, remaining);
         this.stepPhysics(h, input);
