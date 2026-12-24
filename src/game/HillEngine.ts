@@ -145,6 +145,7 @@ export class HillEngine {
   private lowFpsStreak = 0;
   private qualityLevel = 0;
   private isCoarse = false;
+  private usePostProcessing = true;
   private telemetryTimer = 0;
   private pedaling = false;
   private message = "";
@@ -158,7 +159,17 @@ export class HillEngine {
       canvas, antialias: true, powerPreference: "high-performance", alpha: false,
     });
     this.isCoarse = window.matchMedia?.("(pointer: coarse)").matches ?? false;
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, this.isCoarse ? 1.25 : 2));
+    const nav = navigator as Navigator & { deviceMemory?: number };
+    const weakDevice = this.isCoarse
+      || (nav.hardwareConcurrency != null && nav.hardwareConcurrency <= 4)
+      || (nav.deviceMemory != null && nav.deviceMemory <= 4);
+    const veryWeakDevice = this.isCoarse
+      || (nav.hardwareConcurrency != null && nav.hardwareConcurrency <= 2)
+      || (nav.deviceMemory != null && nav.deviceMemory <= 2);
+    this.qualityLevel = veryWeakDevice ? 2 : weakDevice ? 1 : 0;
+    const initialRatio = veryWeakDevice ? 0.8 : weakDevice ? 1 : 1.5;
+    this.usePostProcessing = this.qualityLevel < 2;
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, this.isCoarse ? 1.25 : initialRatio));
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -202,6 +213,12 @@ export class HillEngine {
     pmrem.dispose();
 
     this.world = new HillWorld(this.scene);
+    if (this.qualityLevel >= 1) {
+      this.world.sun.shadow.mapSize.set(
+        this.qualityLevel >= 2 ? 1024 : 1536,
+        this.qualityLevel >= 2 ? 1024 : 1536,
+      );
+    }
     this.bike = new Bicycle(initialSpec.color);
     this.bike.group.rotation.order = "YXZ";
     this.scene.add(this.bike.group);
@@ -225,14 +242,15 @@ export class HillEngine {
     this.composer.addPass(new RenderPass(this.scene, this.camera));
     this.gtaoPass = new GTAOPass(this.scene, this.camera);
     this.gtaoPass.output = GTAOPass.OUTPUT.Default;
-    this.gtaoPass.blendIntensity = this.isCoarse ? 0.42 : 0.62;
+    this.gtaoPass.enabled = this.qualityLevel < 2;
+    this.gtaoPass.blendIntensity = veryWeakDevice ? 0 : weakDevice ? 0.46 : 0.62;
     this.gtaoPass.updateGtaoMaterial({
       radius: 0.58,
       distanceExponent: 1.08,
       thickness: 0.82,
       distanceFallOff: 1.0,
       scale: 1,
-      samples: this.isCoarse ? 8 : 12,
+      samples: veryWeakDevice ? 6 : weakDevice ? 8 : 12,
       screenSpaceRadius: true,
     });
     this.gtaoPass.updatePdMaterial({
@@ -242,7 +260,7 @@ export class HillEngine {
       radius: 3,
       radiusExponent: 1,
       rings: 2,
-      samples: this.isCoarse ? 6 : 10,
+      samples: veryWeakDevice ? 4 : weakDevice ? 6 : 10,
     });
     this.composer.addPass(this.gtaoPass);
     this.composer.addPass(new OutputPass());
@@ -1027,12 +1045,13 @@ export class HillEngine {
 
   private applyQuality(level: number) {
     const ratios = this.isCoarse
-      ? [1.25, 1.0, 0.8]
-      : [Math.min(window.devicePixelRatio || 1, 2), 1.35, 1.0];
+      ? [1.0, 0.85, 0.72]
+      : [Math.min(window.devicePixelRatio || 1, 1.5), 1.15, 0.85];
     const pixelRatio = Math.min(window.devicePixelRatio || 1, ratios[level]);
     this.renderer.setPixelRatio(pixelRatio);
     this.composer.setPixelRatio(pixelRatio);
-    this.gtaoPass.enabled = level < 2;
+    this.usePostProcessing = level === 0;
+    this.gtaoPass.enabled = level === 0;
     if (level >= 2 || (level >= 1 && this.isCoarse)) {
       this.world.sun.shadow.mapSize.set(1024, 1024);
       this.world.sun.shadow.map?.dispose();
@@ -1059,9 +1078,9 @@ export class HillEngine {
       this.fps = Math.round(this.fpsFrames / this.fpsTime);
       this.fpsFrames = 0;
       this.fpsTime = 0;
-      if (this.phase === "playing" && this.fps < 42) this.lowFpsStreak++;
+      if (this.phase === "playing" && this.fps < 55) this.lowFpsStreak++;
       else this.lowFpsStreak = Math.max(0, this.lowFpsStreak - 1);
-      if (this.lowFpsStreak >= 3 && this.qualityLevel < 2) {
+      if (this.lowFpsStreak >= 2 && this.qualityLevel < 2) {
         this.qualityLevel++;
         this.lowFpsStreak = 0;
         this.applyQuality(this.qualityLevel);
@@ -1122,9 +1141,15 @@ export class HillEngine {
       // re-rendering it periodically (that pulsed/flickered the bricks)
       shadowMap.needsUpdate = this.frameCount < 3;
     } else {
-      shadowMap.autoUpdate = true;
+      shadowMap.autoUpdate = false;
+      const shadowStep = this.qualityLevel >= 2 ? 3 : 2;
+      shadowMap.needsUpdate = this.frameCount % shadowStep === 0;
     }
-    this.composer.render();
+    if (this.usePostProcessing && this.phase !== "menu") {
+      this.composer.render();
+    } else {
+      this.renderer.render(this.scene, this.camera);
+    }
   };
 
   dispose() {
